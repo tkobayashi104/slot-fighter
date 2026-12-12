@@ -25,18 +25,26 @@ button[data-k=special]{background:linear-gradient(#6b5a2a,#3d331a);color:#aaa}
 button[data-k=special].ready{background:linear-gradient(#ffd34d,#e08a1f);color:#3a1d00;animation:pulse .6s infinite alternate}
 button[data-k=guard]{font-size:calc(var(--b)*.24)}
 @keyframes pulse{to{filter:brightness(1.35)}}
-#overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+#overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:10px;overflow-y:auto;touch-action:pan-y;
   background:rgba(8,6,20,.82);text-align:center;padding:12px;border-radius:6px}
 #overlay.hide{display:none}
 #overlay h1{font-size:clamp(24px,6vw,46px);letter-spacing:.05em;color:#ffd34d;text-shadow:0 3px 0 #a0400a}
 #overlay p{font-size:clamp(12px,2.4vw,16px);line-height:1.7;color:#ddd}
-#overlay .big{font-size:clamp(28px,8vw,60px);font-weight:bold}
+#overlay .ph{display:inline-block}
+#chars{display:grid;grid-template-columns:repeat(4,minmax(0,96px));gap:8px;max-width:100%}
+#overlay .card{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 5px;background:#1d1c33;border:3px solid #444;border-radius:12px;color:#fff;box-shadow:none;font-size:12px}
+#overlay .card.sel{border-color:#ffd34d;background:#3a2f12}
+.card img{width:100%;max-width:72px;aspect-ratio:6/7}
+.card b{font-size:14px}.card small{color:#ffd34d;font-size:11px;min-height:1.2em}
+.stat{display:grid;grid-template-columns:auto 1fr;gap:2px 4px;width:100%;font-size:10px;align-items:center;color:#ccc}
+.stat em{font-style:normal;line-height:1.3}.stat span{display:block;height:6px;background:#333;border-radius:3px}.stat i{display:block;height:100%;background:#3ee07a;border-radius:3px}
+#overlay .note{font-size:12px;color:#aaa}
 #overlay button{font-size:18px;padding:12px 38px;background:linear-gradient(#ffd34d,#e08a1f);color:#3a1d00;border-radius:30px}
 @media (orientation:landscape) and (max-height:560px){
   #app{--b:min(58px,14vh,8.5vw);max-width:none;grid-template-columns:auto 1fr auto;grid-template-rows:1fr;
     grid-template-areas:"move stage atk";padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left))}
   #move,#atk{align-self:end;margin-bottom:10px}
-  #overlay p{font-size:12px;line-height:1.5}
+  #overlay{gap:5px}#overlay h1{font-size:22px}#overlay p{font-size:11px;line-height:1.4}.card img{max-width:44px}#overlay button#startBtn{padding:8px 30px;font-size:16px}
 }
 </style>
 </head>
@@ -46,9 +54,9 @@ button[data-k=guard]{font-size:calc(var(--b)*.24)}
     <canvas id="cv"></canvas>
     <div id="overlay">
       <h1>SLOT FIGHTER</h1>
-      <p id="ovText">パンチ・キックが当たると<br>スロットが回る（相手も同じ）<br>
-        3つそろえば6秒間<br>攻撃力×2<br>
-        体力20％以下で「確変」<br>×3・×4が出やすくなる</p>
+      <p id="ovText"><span class="ph">ヒットでスロットが回る。</span><span class="ph">3つそろえば6秒間 攻撃力×2</span><br><span class="ph">体力20％以下で「確変」</span><span class="ph">×3・×4が出やすい</span></p>
+      <div id="chars"></div>
+      <p class="note">キャラクターを選んでスタート（相手はランダム）</p>
       <button id="startBtn">スタート</button>
     </div>
   </div>
@@ -80,7 +88,14 @@ const ATK = {
 const MULTCOL = {2:'#ffe14d', 3:'#ff9a2e', 4:'#ff3d8b'};
 const NORMAL = ['7','BAR','🍒','🔔','★'];
 
-const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const CHARS = [
+  {name:'レン',   type:'バランス', hp:1000, pow:1,    spd:1,    jump:1,    luck:0,  sc:1,    col:'#e8e8f0', pants:'#c9c9d6', band:'#d8342b', hair:'#3b2416', belt:'#222',    proj:'#5fd4ff'},
+  {name:'ガロウ', type:'パワー',   hp:1100, pow:1.25, spd:.85,  jump:.95,  luck:0,  sc:1.08, col:'#2d2f3a', pants:'#1e2029', band:'#3a7be0', hair:'#ddd',    belt:'#c9a227', proj:'#c06bff'},
+  {name:'ミオ',   type:'スピード', hp:900,  pow:.85,  spd:1.3,  jump:1.12, luck:0,  sc:.92,  col:'#ff7eb6', pants:'#5a2a4a', band:'#ffe14d', hair:'#1a1a2a', belt:'#fff',    proj:'#ff9ad5'},
+  {name:'ジン',   type:'ラッキー', hp:950,  pow:.95,  spd:1,    jump:1,    luck:.1, sc:1,    col:'#e0b43a', pants:'#6b4a12', band:'#1fae6a', hair:'#7a3b12', belt:'#c0392b', proj:'#7dffb0', note:'スロット運UP'},
+];
+let selIdx = 0;
+const cv = document.getElementById('cv'); let ctx = cv.getContext('2d');
 const W = 960, H = 540, GROUND = 452;
 cv.width = W; cv.height = H;
 
@@ -118,13 +133,14 @@ const spBtn = document.querySelector('[data-k=special]');
 // ===== 状態 =====
 let P, C, projs, popups, sparks, game, jp, ai;
 const rand = Math.random, pick = a => a[Math.floor(rand()*a.length)];
-function mkF(name, x, facing, col, band){
-  return {name, x, y:0, vx:0, vy:0, facing, hp:1000, max:1000, trail:1000, state:'fight', atk:null, stun:0,
-    gauge:0, mult:1, multT:0, guard:false, col, band, walkPhase:0, flash:0, koT:0, justAtk:false};
+function mkF(ch, x, facing){
+  return Object.assign({}, ch, {x, y:0, vx:0, vy:0, facing, max:ch.hp, trail:ch.hp, state:'fight', atk:null, stun:0,
+    gauge:0, mult:1, multT:0, guard:false, walkPhase:0, flash:0, koT:0, justAtk:false});
 }
 function reset(){
-  P = mkF('レン', 260, 1, '#e8e8f0', '#d8342b');
-  C = mkF('ガロウ', 700, -1, '#2d2f3a', '#3a7be0');
+  const others = CHARS.filter((_, i) => i !== selIdx);
+  P = mkF(CHARS[selIdx], 260, 1);
+  C = mkF(pick(others), 700, -1);
   projs = []; popups = []; sparks = []; buf = null;
   game = {state:'intro', t:0, time:CFG.roundTime, hitstop:0, shake:0, slow:0, msg:'', winner:null};
   for (const f of [P, C]) f.slot = {spinning:false, t:0, res:['7','7','7'], strip:NORMAL, stopAt:[.45,.8,1.2], stopped:0, pinch:false};
@@ -139,7 +155,7 @@ function slotSpin(f){
   const pinch = f.hp <= f.max * CFG.pinchRate;
   const strip = pinch ? [...NORMAL, '×3', '×4'] : NORMAL;
   let res;
-  if (rand() < (pinch ? CFG.matchPinch : CFG.matchNormal)) {
+  if (rand() < (pinch ? CFG.matchPinch : CFG.matchNormal) + f.luck) {
     let s;
     if (pinch) { const r = rand(); s = r < CFG.pinchX4 ? '×4' : r < CFG.pinchX4 + CFG.pinchX3 ? '×3' : pick(NORMAL); }
     else s = pick(NORMAL);
@@ -201,9 +217,9 @@ function act(f, o, inp, dt){
   if (grounded) {
     const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
     const back = dir !== 0 && dir !== f.facing;
-    f.vx = dir * (back ? 210 : 270);
+    f.vx = dir * (back ? 210 : 270) * f.spd;
     if (dir) f.walkPhase += dt * 12 * dir * f.facing;
-    if (inp.jump) { f.vy = 760; f.vx = dir * 280; }
+    if (inp.jump) { f.vy = 760 * f.jump; f.vx = dir * 280 * f.spd; }
   }
   physics(f, dt);
 }
@@ -219,7 +235,7 @@ function checkHit(a, d){
 }
 function applyHit(a, d, A, m, dir, hx, hy){
   const guarded = d.guard && d.y <= 0 && d.facing === -dir;
-  let dmg = A.dmg * m;
+  let dmg = A.dmg * m * a.pow;
   if (guarded) { dmg *= .15; d.stun = .12; d.vx = dir * A.knock * .4; }
   else { d.stun = A.stun; d.vx = dir * A.knock; if (d.y > 0) d.vy = 320; d.flash = .12; d.atk = null; d.guard = false; }
   dmg = Math.max(1, Math.round(dmg));
@@ -337,10 +353,10 @@ function limb(p1, p2, w, col){ ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beg
 function drawF(f, now){
   const x = f.x, y = GROUND - f.y;
   ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(x, GROUND + 4, 38 - Math.min(20, f.y/10), 8, 0, 0, 7); ctx.fill();
-  ctx.save(); ctx.translate(x, y); ctx.scale(f.facing, 1);
+  ctx.save(); ctx.translate(x, y); ctx.scale(f.facing * f.sc, f.sc);
   if (f.state === 'ko') { ctx.rotate(-Math.min(1.5, f.koT * 4)); }
   const white = f.flash > 0;
-  const body = white ? '#fff' : f.col, pants = white ? '#fff' : (f === P ? '#c9c9d6' : '#1e2029'), skin = white ? '#fff' : '#f1c59a', glove = white ? '#fff' : f.band;
+  const body = white ? '#fff' : f.col, pants = white ? '#fff' : f.pants, skin = white ? '#fff' : '#f1c59a', glove = white ? '#fff' : f.band;
   if (f.mult > 1) { ctx.shadowColor = MULTCOL[f.mult]; ctx.shadowBlur = 28 + 12*Math.sin(now*14); }
   else if (f.hp <= f.max*CFG.pinchRate && f.state !== 'ko') { ctx.shadowColor = '#ff2a2a'; ctx.shadowBlur = 14 + 10*Math.sin(now*10); }
   const bob = (!f.atk && f.y <= 0 && f.stun <= 0) ? Math.sin(now*5)*2 : 0;
@@ -360,9 +376,9 @@ function drawF(f, now){
   limb(hip, bl, 15, pants); limb([sh[0]-4, sh[1]+4], ba, 11, body);
   ctx.fillStyle = glove; ctx.beginPath(); ctx.arc(ba[0], ba[1], 9, 0, 7); ctx.fill();
   limb(hip, sh, 26, body);
-  ctx.fillStyle = f === P ? '#222' : '#c9a227'; ctx.fillRect(hip[0] - 14, hip[1] - 6, 28, 8); // 帯
+  ctx.fillStyle = f.belt; ctx.fillRect(hip[0] - 14, hip[1] - 6, 28, 8); // 帯
   ctx.fillStyle = skin; ctx.beginPath(); ctx.arc(head[0], head[1], 17, 0, 7); ctx.fill();
-  ctx.fillStyle = f === P ? '#3b2416' : '#ddd'; ctx.beginPath(); ctx.arc(head[0] - 2, head[1] - 6, 16, Math.PI, 0); ctx.fill(); // 髪
+  ctx.fillStyle = f.hair; ctx.beginPath(); ctx.arc(head[0] - 2, head[1] - 6, 16, Math.PI, 0); ctx.fill(); // 髪
   ctx.fillStyle = glove; ctx.fillRect(head[0] - 17, head[1] - 6, 34, 6); // はちまき
   ctx.beginPath(); ctx.moveTo(head[0] - 16, head[1] - 4); ctx.lineTo(head[0] - 34, head[1] + 2 + Math.sin(now*9)*4); ctx.lineTo(head[0] - 30, head[1] - 6); ctx.fill();
   ctx.fillStyle = '#111'; ctx.fillRect(head[0] + 8, head[1] - 2, 4, 3); // 目
@@ -371,7 +387,7 @@ function drawF(f, now){
   ctx.restore();
 }
 function drawProj(p, now){
-  const col = p.owner === P ? '#5fd4ff' : '#c06bff', r = 18 + (p.mult - 1)*5;
+  const col = p.owner.proj, r = 18 + (p.mult - 1)*5;
   ctx.save(); ctx.shadowColor = p.mult > 1 ? MULTCOL[p.mult] : col; ctx.shadowBlur = 25;
   ctx.fillStyle = col; ctx.beginPath(); ctx.arc(p.x, GROUND - p.y, r + Math.sin(now*30)*2, 0, 7); ctx.fill();
   ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x, GROUND - p.y, r*.5, 0, 7); ctx.fill();
@@ -470,6 +486,22 @@ function showResult(){
 }
 startBtn.addEventListener('click', () => { audioInit(); reset(); overlay.classList.add('hide'); });
 
+function portrait(ch){
+  const c = document.createElement('canvas'); c.width = 120; c.height = 140;
+  const keep = ctx; ctx = c.getContext('2d');
+  ctx.save(); ctx.scale(.62, .62); ctx.translate(0, -GROUND + 215);
+  drawF(mkF(ch, 96, 1), 0); ctx.restore(); ctx = keep;
+  return c.toDataURL();
+}
+const charsEl = document.getElementById('chars');
+const bar = (label, v) => `<em>${label}</em><span><i style="width:${Math.round(Math.min(1, v) * 100)}%"></i></span>`;
+CHARS.forEach((ch, i) => {
+  const b = document.createElement('button'); b.className = 'card' + (i === selIdx ? ' sel' : '');
+  b.innerHTML = `<img src="${portrait(ch)}" alt=""><b>${ch.name}</b><small>${ch.type}</small>
+    <div class="stat">${bar('体力', ch.hp / 1150)}${bar('攻撃', ch.pow / 1.3)}${bar('速さ', ch.spd / 1.35)}${bar('運', .45 + ch.luck * 5)}</div>`;
+  b.addEventListener('click', () => { audioInit(); selIdx = i; charsEl.querySelectorAll('.card').forEach((x, j) => x.classList.toggle('sel', j === i)); });
+  charsEl.appendChild(b);
+});
 reset(); game.state = 'title';
 fit(); setTimeout(fit, 100);
 let last = performance.now();
