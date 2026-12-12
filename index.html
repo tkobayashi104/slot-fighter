@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>スロットファイター（仮）</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#0b0b14;color:#fff;font-family:"Hiragino Sans","Meiryo","Noto Sans JP",sans-serif;word-break:keep-all;overflow-wrap:anywhere;overflow:hidden;touch-action:none}
+#app{--b:min(64px,15vw);display:grid;height:100%;height:100dvh;width:100%;max-width:1000px;margin:0 auto;
+  grid-template-columns:1fr 1fr;grid-template-rows:1fr auto;grid-template-areas:"stage stage" "move atk";
+  padding:6px 10px calc(8px + env(safe-area-inset-bottom));gap:8px}
+#stageWrap{grid-area:stage;position:relative;display:flex;align-items:center;justify-content:center;min-height:0;min-width:0}
+canvas{display:block;background:#222;border-radius:6px}
+.pad{display:grid;gap:7px;align-self:center}
+#move{grid-area:move;justify-self:start;grid-template-columns:repeat(3,var(--b));grid-template-rows:repeat(2,var(--b))}
+#atk{grid-area:atk;justify-self:end;grid-template-columns:repeat(2,calc(var(--b)*1.25));grid-template-rows:repeat(2,var(--b))}
+#atk .wide{grid-column:span 2}
+button{border:none;border-radius:14px;font-weight:bold;font-size:calc(var(--b)*.27);color:#fff;font-family:inherit;
+  background:linear-gradient(#45466a,#2c2d48);box-shadow:0 4px 0 #15162a;touch-action:none;cursor:pointer}
+button.on{transform:translateY(3px);box-shadow:0 1px 0 #15162a;filter:brightness(1.4)}
+button[data-k=punch]{background:linear-gradient(#e0574d,#9e2a23)}
+button[data-k=kick]{background:linear-gradient(#3f8fe0,#1f5a9e)}
+button[data-k=special]{background:linear-gradient(#6b5a2a,#3d331a);color:#aaa}
+button[data-k=special].ready{background:linear-gradient(#ffd34d,#e08a1f);color:#3a1d00;animation:pulse .6s infinite alternate}
+button[data-k=guard]{font-size:calc(var(--b)*.24)}
+@keyframes pulse{to{filter:brightness(1.35)}}
+#overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  background:rgba(8,6,20,.82);text-align:center;padding:12px;border-radius:6px}
+#overlay.hide{display:none}
+#overlay h1{font-size:clamp(24px,6vw,46px);letter-spacing:.05em;color:#ffd34d;text-shadow:0 3px 0 #a0400a}
+#overlay p{font-size:clamp(12px,2.4vw,16px);line-height:1.7;color:#ddd}
+#overlay .big{font-size:clamp(28px,8vw,60px);font-weight:bold}
+#overlay button{font-size:18px;padding:12px 38px;background:linear-gradient(#ffd34d,#e08a1f);color:#3a1d00;border-radius:30px}
+@media (orientation:landscape) and (max-height:560px){
+  #app{--b:min(58px,14vh,8.5vw);max-width:none;grid-template-columns:auto 1fr auto;grid-template-rows:1fr;
+    grid-template-areas:"move stage atk";padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left))}
+  #move,#atk{align-self:end;margin-bottom:10px}
+  #overlay p{font-size:12px;line-height:1.5}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stageWrap">
+    <canvas id="cv"></canvas>
+    <div id="overlay">
+      <h1>SLOT FIGHTER</h1>
+      <p id="ovText">パンチ・キックが当たると<br>スロットが回る（相手も同じ）<br>
+        3つそろえば6秒間<br>攻撃力×2<br>
+        体力20％以下で「確変」<br>×3・×4が出やすくなる</p>
+      <button id="startBtn">スタート</button>
+    </div>
+  </div>
+  <div id="move" class="pad">
+    <button data-k="jl">↖</button><button data-k="jump">▲</button><button data-k="jr">↗</button>
+    <button data-k="left">◀</button><button data-k="guard">ガード</button><button data-k="right">▶</button>
+  </div>
+  <div id="atk" class="pad">
+    <button data-k="punch">パンチ</button><button data-k="kick">キック</button>
+    <button data-k="special" class="wide">必殺</button>
+  </div>
+</div>
+<script>
+'use strict';
+// ===== 調整用の数値 =====
+const CFG = {
+  roundTime: 60,
+  pinchRate: 0.2,          // 体力がこの割合以下でピンチ（確変）
+  matchNormal: 0.22,       // 通常時のそろう確率
+  matchPinch: 0.5,         // ピンチ時のそろう確率
+  pinchX4: 0.35, pinchX3: 0.40, // ピンチ時にそろった絵柄の内訳（残りは×2）
+  buffSec: 6,              // 攻撃力アップの持続秒数
+};
+const ATK = {
+  punch:   {start:.07, active:.09, rec:.16, dmg:40,  range:62, knock:140, stun:.28, gain:10},
+  kick:    {start:.14, active:.10, rec:.26, dmg:65,  range:88, knock:240, stun:.38, gain:14},
+  special: {start:.28, active:0,   rec:.32, dmg:130, proj:true, knock:300, stun:.5, gain:0},
+};
+const MULTCOL = {2:'#ffe14d', 3:'#ff9a2e', 4:'#ff3d8b'};
+const NORMAL = ['7','BAR','🍒','🔔','★'];
+
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 960, H = 540, GROUND = 452;
+cv.width = W; cv.height = H;
+
+function fit(){
+  const r = document.getElementById('stageWrap').getBoundingClientRect();
+  let w = r.width, h = w * 9 / 16;
+  if (h > r.height) { h = r.height; w = h * 16 / 9; }
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+}
+addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 200));
+
+// ===== 音 =====
+let ac = null;
+function audioInit(){ if(!ac){ try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } if(ac && ac.state==='suspended') ac.resume(); }
+function beep(f, d, type='square', v=.06, delay=0){
+  if(!ac) return; const t = ac.currentTime + delay;
+  const o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(f, t);
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + d);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + d);
+}
+
+// ===== 入力（画面ボタンのみ） =====
+const held = {}; let buf = null;
+document.querySelectorAll('[data-k]').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault(); audioInit(); held[k] = true; b.classList.add('on');
+    if (k==='punch'||k==='kick'||k==='special') buf = {k, t:.18};
+  });
+  ['pointerup','pointercancel','pointerleave'].forEach(t => b.addEventListener(t, () => { held[k] = false; b.classList.remove('on'); }));
+});
+addEventListener('contextmenu', e => e.preventDefault());
+const spBtn = document.querySelector('[data-k=special]');
+
+// ===== 状態 =====
+let P, C, projs, popups, sparks, game, jp, ai;
+const rand = Math.random, pick = a => a[Math.floor(rand()*a.length)];
+function mkF(name, x, facing, col, band){
+  return {name, x, y:0, vx:0, vy:0, facing, hp:1000, max:1000, trail:1000, state:'fight', atk:null, stun:0,
+    gauge:0, mult:1, multT:0, guard:false, col, band, walkPhase:0, flash:0, koT:0, justAtk:false};
+}
+function reset(){
+  P = mkF('レン', 260, 1, '#e8e8f0', '#d8342b');
+  C = mkF('ガロウ', 700, -1, '#2d2f3a', '#3a7be0');
+  projs = []; popups = []; sparks = []; buf = null;
+  game = {state:'intro', t:0, time:CFG.roundTime, hitstop:0, shake:0, slow:0, msg:'', winner:null};
+  for (const f of [P, C]) f.slot = {spinning:false, t:0, res:['7','7','7'], strip:NORMAL, stopAt:[.45,.8,1.2], stopped:0, pinch:false};
+  jp = {t:0, m:2, who:null}; // JACKPOT演出
+  ai = {t:.5, inp:{}};
+}
+
+// ===== スロット =====
+function slotSpin(f){
+  const slot = f.slot;
+  if (slot.spinning || game.state !== 'fight') return;
+  const pinch = f.hp <= f.max * CFG.pinchRate;
+  const strip = pinch ? [...NORMAL, '×3', '×4'] : NORMAL;
+  let res;
+  if (rand() < (pinch ? CFG.matchPinch : CFG.matchNormal)) {
+    let s;
+    if (pinch) { const r = rand(); s = r < CFG.pinchX4 ? '×4' : r < CFG.pinchX4 + CFG.pinchX3 ? '×3' : pick(NORMAL); }
+    else s = pick(NORMAL);
+    res = [s, s, s];
+  } else {
+    const a = pick(strip), b = rand() < .35 ? a : pick(strip); let c;
+    do { c = pick(strip); } while (c === a && c === b);
+    res = [a, b, c];
+  }
+  Object.assign(slot, {res, strip, pinch, spinning:true, t:0, stopped:0});
+  if (f === P) beep(660, .05, 'square', .04);
+}
+function slotUpdate(f, dt){
+  const slot = f.slot;
+  if (!slot.spinning) return;
+  slot.t += dt;
+  while (slot.stopped < 3 && slot.t >= slot.stopAt[slot.stopped]) { slot.stopped++; if (f === P) beep(420 + slot.stopped*80, .06, 'square', .05); }
+  if (slot.stopped >= 3) {
+    slot.spinning = false;
+    const r = slot.res;
+    if (r[0] === r[1] && r[1] === r[2]) {
+      const m = r[0] === '×4' ? 4 : r[0] === '×3' ? 3 : 2;
+      f.mult = f.multT > 0 ? Math.max(f.mult, m) : m;
+      f.multT = CFG.buffSec; jp = {t:1.6, m, who:f};
+      (f === P ? [523,659,784,1047] : [392,330,262,196]).forEach((hz,i) => beep(hz, .15, 'square', .06, i*.08));
+    }
+  }
+}
+
+// ===== 格闘ロジック =====
+function startAtk(f, type){ f.atk = {type, t:0, hit:false, fired:false}; f.justAtk = true; if (f.y <= 0) f.vx = 0; beep(type==='kick'?180:240, .05, 'triangle', .05); }
+function physics(f, dt){
+  if (f.y > 0 || f.vy > 0) { f.vy -= 1900 * dt; f.y += f.vy * dt; if (f.y <= 0) { f.y = 0; f.vy = 0; } }
+  if (f.y <= 0 && (f.stun > 0 || f.state === 'ko' || f.atk)) f.vx *= Math.exp(-7 * dt);
+  f.x += f.vx * dt;
+  f.x = Math.max(40, Math.min(W - 40, f.x));
+  if (f.state === 'ko') f.koT += dt;
+}
+function act(f, o, inp, dt){
+  if (f.multT > 0) { f.multT -= dt; if (f.multT <= 0) { f.multT = 0; f.mult = 1; } }
+  if (f.flash > 0) f.flash -= dt;
+  const grounded = f.y <= 0;
+  if (f.state === 'ko') { f.guard = false; physics(f, dt); return; }
+  if (f.stun > 0) { f.stun -= dt; f.guard = false; physics(f, dt); return; }
+  if (f.atk) {
+    const a = ATK[f.atk.type]; f.atk.t += dt;
+    if (a.proj && !f.atk.fired && f.atk.t >= a.start) { f.atk.fired = true; spawnProj(f); }
+    if (f.atk.t >= a.start + a.active + a.rec) f.atk = null;
+    physics(f, dt); return;
+  }
+  if (grounded) f.facing = o.x > f.x ? 1 : -1;
+  f.guard = grounded && !!inp.guard;
+  if (!f.guard) {
+    if (inp.punch) startAtk(f, 'punch');
+    else if (inp.kick) startAtk(f, 'kick');
+    else if (inp.special && f.gauge >= 100) { f.gauge -= 100; startAtk(f, 'special'); }
+  }
+  if (f.atk || f.guard) { if (grounded) f.vx = 0; physics(f, dt); return; }
+  if (grounded) {
+    const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+    const back = dir !== 0 && dir !== f.facing;
+    f.vx = dir * (back ? 210 : 270);
+    if (dir) f.walkPhase += dt * 12 * dir * f.facing;
+    if (inp.jump) { f.vy = 760; f.vx = dir * 280; }
+  }
+  physics(f, dt);
+}
+function spawnProj(f){ projs.push({x:f.x + f.facing*55, y:f.y + 120, dir:f.facing, owner:f, mult:f.mult, life:2.2}); beep(150, .25, 'sawtooth', .06); }
+function checkHit(a, d){
+  if (!a.atk || a.atk.hit || d.state === 'ko') return;
+  const A = ATK[a.atk.type]; if (A.proj) return;
+  const t = a.atk.t; if (t < A.start || t > A.start + A.active) return;
+  const dist = (d.x - a.x) * a.facing;
+  if (dist < 0 || dist > A.range + 30 || Math.abs(a.y - d.y) > 95) return;
+  a.atk.hit = true;
+  applyHit(a, d, A, a.mult, a.facing, d.x - a.facing*20, GROUND - d.y - (a.atk.type==='kick'?95:140));
+}
+function applyHit(a, d, A, m, dir, hx, hy){
+  const guarded = d.guard && d.y <= 0 && d.facing === -dir;
+  let dmg = A.dmg * m;
+  if (guarded) { dmg *= .15; d.stun = .12; d.vx = dir * A.knock * .4; }
+  else { d.stun = A.stun; d.vx = dir * A.knock; if (d.y > 0) d.vy = 320; d.flash = .12; d.atk = null; d.guard = false; }
+  dmg = Math.max(1, Math.round(dmg));
+  d.hp = Math.max(0, d.hp - dmg);
+  a.gauge = Math.min(100, a.gauge + (guarded ? A.gain * .4 : A.gain));
+  d.gauge = Math.min(100, d.gauge + (guarded ? 3 : 7));
+  popups.push({x:hx, y:hy - 20, text:(guarded ? 'ガード ' : '') + dmg + (m > 1 && !guarded ? '  ×' + m : ''), col: guarded ? '#9fc4ff' : (MULTCOL[m] || '#fff'), t:.9, size: m > 1 && !guarded ? 34 : 26});
+  for (let i = 0; i < (guarded ? 6 : 12 + m*4); i++) sparks.push({x:hx, y:hy, vx:(rand()-.5)*600, vy:(rand()-.8)*500, t:.3 + rand()*.2, col: guarded ? '#9fc4ff' : (MULTCOL[m] || '#fff7c0')});
+  game.hitstop = guarded ? .03 : .06 * (m > 1 ? 1.6 : 1);
+  game.shake = guarded ? .05 : .1 + (m - 1) * .06;
+  beep(guarded ? 900 : 110 + m*30, guarded ? .05 : .12, guarded ? 'square' : 'sawtooth', .08);
+  if (!guarded) slotSpin(a);
+  if (d.hp <= 0) {
+    d.state = 'ko'; d.vy = 520; d.vx = dir * 320; d.stun = 0;
+    game.state = 'end'; game.t = 0; game.slow = 1.2; game.msg = 'K.O.'; game.winner = a;
+    beep(80, .6, 'sawtooth', .1);
+  }
+}
+function updateProjs(dt){
+  for (const p of projs) {
+    p.x += p.dir * 540 * dt; p.life -= dt;
+    const tgt = p.owner === P ? C : P;
+    if (p.life > 0 && tgt.state !== 'ko' && Math.abs(p.x - tgt.x) < 38 && Math.abs((GROUND - tgt.y - 95) - (GROUND - p.y)) < 85) {
+      p.life = 0; applyHit(p.owner, tgt, ATK.special, p.mult, p.dir, p.x, GROUND - p.y);
+    }
+  }
+  // 弾同士の相殺
+  for (const a of projs) for (const b of projs) if (a !== b && a.owner !== b.owner && a.life > 0 && b.life > 0 && Math.abs(a.x - b.x) < 40) {
+    a.life = b.life = 0; game.shake = .1;
+    for (let i = 0; i < 16; i++) sparks.push({x:(a.x+b.x)/2, y:GROUND - a.y, vx:(rand()-.5)*700, vy:(rand()-.5)*700, t:.35, col:'#fff'});
+  }
+  projs = projs.filter(p => p.life > 0 && p.x > -60 && p.x < W + 60);
+}
+
+// ===== CPU =====
+function cpuThink(dt){
+  const inp = ai.inp; inp.punch = inp.kick = inp.special = false;
+  ai.t -= dt; if (ai.t > 0) return inp;
+  ai.t = .18 + rand() * .25;
+  for (const k in inp) inp[k] = false;
+  const dx = P.x - C.x, dist = Math.abs(dx), toward = dx > 0 ? 'right' : 'left', away = dx > 0 ? 'left' : 'right';
+  const r = rand();
+  const threat = (P.atk && dist < 150) || projs.some(p => p.owner === P && Math.abs(p.x - C.x) < 230);
+  if (P.state === 'ko') return inp;
+  if (threat && r < .45) { inp.guard = true; ai.t = .35; return inp; }
+  if (threat && r < .55) { inp.jump = true; inp[toward] = true; return inp; }
+  if (C.gauge >= 100 && dist > 220 && r < .6) { inp.special = true; return inp; }
+  if (dist > 105) { inp[toward] = true; if (r < .05) inp.jump = true; return inp; }
+  if (r < .38) inp.punch = true; else if (r < .66) inp.kick = true; else if (r < .8) inp[away] = true; else { inp.guard = true; ai.t = .3; }
+  return inp;
+}
+
+// ===== 更新 =====
+function update(dt){
+  for (const s of sparks) { s.x += s.vx*dt; s.y += s.vy*dt; s.vy += 1200*dt; s.t -= dt; }
+  sparks = sparks.filter(s => s.t > 0);
+  for (const p of popups) { p.t -= dt; p.y -= 40*dt; }
+  popups = popups.filter(p => p.t > 0);
+  if (game.shake > 0) game.shake -= dt;
+  for (const f of [P, C]) f.trail += (f.hp - f.trail) * Math.min(1, dt * 3);
+  spBtn.classList.toggle('ready', P.gauge >= 100);
+  if (game.state === 'title') return;
+  if (game.state === 'intro') { game.t += dt; if (game.t > 1.6) { game.state = 'fight'; } return; }
+  if (game.hitstop > 0) { game.hitstop -= dt; return; }
+  if (game.slow > 0) { game.slow -= dt; dt *= .3; }
+  if (buf) { buf.t -= dt; if (buf.t <= 0) buf = null; }
+  const fighting = game.state === 'fight';
+  const pin = fighting ? {
+    left: held.left || held.jl, right: held.right || held.jr, jump: held.jump || held.jl || held.jr, guard: held.guard,
+    punch: buf && buf.k === 'punch', kick: buf && buf.k === 'kick', special: buf && buf.k === 'special'
+  } : {};
+  const cin = fighting ? cpuThink(dt) : {};
+  act(P, C, pin, dt); if (P.justAtk) { P.justAtk = false; buf = null; }
+  act(C, P, cin, dt); C.justAtk = false;
+  // 押し合い
+  const dx = C.x - P.x;
+  if (Math.abs(dx) < 56 && Math.abs(P.y - C.y) < 100 && P.state !== 'ko' && C.state !== 'ko') {
+    const push = (56 - Math.abs(dx)) / 2 * (dx >= 0 ? 1 : -1);
+    P.x = Math.max(40, Math.min(W - 40, P.x - push)); C.x = Math.max(40, Math.min(W - 40, C.x + push));
+  }
+  if (fighting) { checkHit(P, C); if (game.state === 'fight') checkHit(C, P); }
+  updateProjs(dt);
+  if (jp.t > 0) jp.t -= dt;
+  slotUpdate(P, dt); slotUpdate(C, dt);
+  if (game.state === 'fight') {
+    game.time -= dt;
+    if (game.time <= 0) {
+      game.time = 0; game.state = 'end'; game.t = 0; game.msg = 'TIME UP';
+      const rp = P.hp / P.max, rc = C.hp / C.max;
+      game.winner = rp > rc ? P : rc > rp ? C : null;
+    }
+  } else if (game.state === 'end') {
+    game.t += dt;
+    if (game.t > 2.2 && !game.shown) { game.shown = true; showResult(); }
+  }
+}
+
+// ===== 描画 =====
+const BLD = []; { let x = 0; let s = 7; const r = () => (s = (s * 9301 + 49297) % 233280) / 233280; while (x < W) { const w = 50 + r()*90; BLD.push({x, w, h:80 + r()*200}); x += w + 6; } }
+function drawBG(now){
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND);
+  g.addColorStop(0, '#1b1442'); g.addColorStop(.7, '#7a2f5a'); g.addColorStop(1, '#e0703f');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, GROUND);
+  ctx.fillStyle = '#ffd9a0'; ctx.beginPath(); ctx.arc(760, 170, 46, 0, 7); ctx.fill();
+  for (const b of BLD) {
+    ctx.fillStyle = '#140f2c'; ctx.fillRect(b.x, GROUND - b.h, b.w, b.h);
+    ctx.fillStyle = 'rgba(255,210,120,.35)';
+    for (let yy = GROUND - b.h + 12; yy < GROUND - 14; yy += 22) for (let xx = b.x + 8; xx < b.x + b.w - 10; xx += 16) if ((xx*7 + yy*3) % 5 < 2) ctx.fillRect(xx, yy, 6, 9);
+  }
+  ctx.fillStyle = '#3a2a24'; ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.fillStyle = '#4c372e'; for (let i = 0; i < W; i += 64) ctx.fillRect(i, GROUND + 2, 34, 5);
+}
+function lerp(a, b, t){ return [a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t]; }
+function limb(p1, p2, w, col){ ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke(); }
+function drawF(f, now){
+  const x = f.x, y = GROUND - f.y;
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(x, GROUND + 4, 38 - Math.min(20, f.y/10), 8, 0, 0, 7); ctx.fill();
+  ctx.save(); ctx.translate(x, y); ctx.scale(f.facing, 1);
+  if (f.state === 'ko') { ctx.rotate(-Math.min(1.5, f.koT * 4)); }
+  const white = f.flash > 0;
+  const body = white ? '#fff' : f.col, pants = white ? '#fff' : (f === P ? '#c9c9d6' : '#1e2029'), skin = white ? '#fff' : '#f1c59a', glove = white ? '#fff' : f.band;
+  if (f.mult > 1) { ctx.shadowColor = MULTCOL[f.mult]; ctx.shadowBlur = 28 + 12*Math.sin(now*14); }
+  else if (f.hp <= f.max*CFG.pinchRate && f.state !== 'ko') { ctx.shadowColor = '#ff2a2a'; ctx.shadowBlur = 14 + 10*Math.sin(now*10); }
+  const bob = (!f.atk && f.y <= 0 && f.stun <= 0) ? Math.sin(now*5)*2 : 0;
+  let lean = 0, fa = [34, -128], ba = [18, -136], fl = [20, 0], bl = [-20, 0];
+  if (f.y > 0) { fl = [24, -34]; bl = [-12, -26]; }
+  else if (f.walkPhase && f.stun <= 0 && !f.atk) { const s = Math.sin(f.walkPhase); fl = [20 + s*12, 0]; bl = [-20 - s*12, 0]; }
+  if (f.atk) {
+    const A = ATK[f.atk.type], t = f.atk.t;
+    const e = t < A.start ? t / A.start : t < A.start + A.active ? 1 : Math.max(0, 1 - (t - A.start - A.active) / A.rec);
+    if (f.atk.type === 'punch') { fa = lerp([34,-128], [78,-140], e); lean = 6*e; }
+    if (f.atk.type === 'kick') { fl = lerp([20,0], [96,-100], e); lean = -14*e; fa = [10,-120]; }
+    if (f.atk.type === 'special') { fa = lerp([10,-110], [62,-124], e); ba = lerp([0,-112], [58,-132], e); lean = 8*e; }
+  } else if (f.guard) { fa = [30, -164]; ba = [22, -152]; lean = -4; }
+  else if (f.stun > 0) { lean = -16; fa = [0, -110]; ba = [-14, -118]; }
+  const hip = [lean*.3, -88 + bob], sh = [lean, -150 + bob], head = [lean + 3, -174 + bob];
+  ctx.lineCap = 'round';
+  limb(hip, bl, 15, pants); limb([sh[0]-4, sh[1]+4], ba, 11, body);
+  ctx.fillStyle = glove; ctx.beginPath(); ctx.arc(ba[0], ba[1], 9, 0, 7); ctx.fill();
+  limb(hip, sh, 26, body);
+  ctx.fillStyle = f === P ? '#222' : '#c9a227'; ctx.fillRect(hip[0] - 14, hip[1] - 6, 28, 8); // 帯
+  ctx.fillStyle = skin; ctx.beginPath(); ctx.arc(head[0], head[1], 17, 0, 7); ctx.fill();
+  ctx.fillStyle = f === P ? '#3b2416' : '#ddd'; ctx.beginPath(); ctx.arc(head[0] - 2, head[1] - 6, 16, Math.PI, 0); ctx.fill(); // 髪
+  ctx.fillStyle = glove; ctx.fillRect(head[0] - 17, head[1] - 6, 34, 6); // はちまき
+  ctx.beginPath(); ctx.moveTo(head[0] - 16, head[1] - 4); ctx.lineTo(head[0] - 34, head[1] + 2 + Math.sin(now*9)*4); ctx.lineTo(head[0] - 30, head[1] - 6); ctx.fill();
+  ctx.fillStyle = '#111'; ctx.fillRect(head[0] + 8, head[1] - 2, 4, 3); // 目
+  limb(hip, fl, 15, pants); limb([sh[0]+4, sh[1]+4], fa, 11, body);
+  ctx.fillStyle = glove; ctx.beginPath(); ctx.arc(fa[0], fa[1], 10, 0, 7); ctx.fill();
+  ctx.restore();
+}
+function drawProj(p, now){
+  const col = p.owner === P ? '#5fd4ff' : '#c06bff', r = 18 + (p.mult - 1)*5;
+  ctx.save(); ctx.shadowColor = p.mult > 1 ? MULTCOL[p.mult] : col; ctx.shadowBlur = 25;
+  ctx.fillStyle = col; ctx.beginPath(); ctx.arc(p.x, GROUND - p.y, r + Math.sin(now*30)*2, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x, GROUND - p.y, r*.5, 0, 7); ctx.fill();
+  ctx.restore();
+}
+function txt(s, x, y, size, col, align='center', stroke='#000'){
+  ctx.font = `bold ${size}px "Hiragino Sans","Meiryo",sans-serif`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineWidth = Math.max(3, size/7); ctx.strokeStyle = stroke; ctx.strokeText(s, x, y); ctx.fillStyle = col; ctx.fillText(s, x, y);
+}
+function drawBar(f, left, now){
+  const bw = 360, bh = 24, y = 22, x = left ? 30 : W - 30 - bw;
+  ctx.fillStyle = '#000a'; ctx.fillRect(x - 3, y - 3, bw + 6, bh + 6);
+  ctx.fillStyle = '#5a1010'; ctx.fillRect(x, y, bw, bh);
+  const tw = bw * f.trail / f.max, hw = bw * f.hp / f.max;
+  ctx.fillStyle = '#ff8a3a'; ctx.fillRect(left ? x : x + bw - tw, y, tw, bh);
+  const pinch = f.hp <= f.max * CFG.pinchRate;
+  ctx.fillStyle = pinch ? (Math.sin(now*12) > 0 ? '#ff3030' : '#ffd040') : '#3ee07a';
+  ctx.fillRect(left ? x : x + bw - hw, y, hw, bh);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(x, y, bw, bh);
+  // 20%ライン
+  ctx.fillStyle = '#fff8'; ctx.fillRect(left ? x + bw*.2 : x + bw*.8 - 2, y, 2, bh);
+  txt(f.name, left ? x : x + bw, y + bh + 18, 18, '#fff', left ? 'left' : 'right');
+  if (pinch && f.state !== 'ko') txt('ピンチ！ 確変中', left ? x + 70 : x + bw - 70, y + bh + 18, 16, '#ff5a5a', left ? 'left' : 'right');
+  // 必殺ゲージ
+  const gw = 220, gy = H - 30, gx = left ? 30 : W - 30 - gw;
+  ctx.fillStyle = '#000a'; ctx.fillRect(gx - 2, gy - 2, gw + 4, 16);
+  ctx.fillStyle = f.gauge >= 100 ? (Math.sin(now*10) > 0 ? '#ffd34d' : '#ff9a2e') : '#4aa3ff';
+  const ww = gw * f.gauge / 100; ctx.fillRect(left ? gx : gx + gw - ww, gy, ww, 12);
+  txt(f.gauge >= 100 ? '必殺OK！' : '必殺', left ? gx + gw + 10 : gx - 10, gy + 6, 15, '#fff', left ? 'left' : 'right');
+}
+function drawSymbol(s, cx, cy){
+  if (s === '7') txt('7', cx, cy + 2, 36, '#ff3030', 'center', '#fff');
+  else if (s === 'BAR') { ctx.fillStyle = '#111'; ctx.fillRect(cx - 22, cy - 11, 44, 22); txt('BAR', cx, cy + 1, 15, '#fff', 'center', '#111'); }
+  else if (s === '×3') txt('×3', cx, cy + 2, 26, '#ff9a2e', 'center', '#000');
+  else if (s === '×4') txt('×4', cx, cy + 2, 26, '#ff3d8b', 'center', '#000');
+  else { ctx.font = '30px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#e8b400'; ctx.fillText(s, cx, cy + 2); }
+}
+function drawSlot(f, cx, now){
+  const slot = f.slot, top = 74, bw = 210, bh = 72;
+  const pinch = f.hp <= f.max * CFG.pinchRate && f.state !== 'ko';
+  ctx.save();
+  if (pinch) { ctx.shadowColor = `hsl(${(now*360)%360},100%,60%)`; ctx.shadowBlur = 22; }
+  ctx.fillStyle = '#2a1430'; ctx.fillRect(cx - bw/2, top, bw, bh);
+  ctx.strokeStyle = pinch ? `hsl(${(now*360)%360},100%,60%)` : (f === P ? '#ffd34d' : '#7fb0ff'); ctx.lineWidth = 4; ctx.strokeRect(cx - bw/2, top, bw, bh);
+  ctx.restore();
+  for (let i = 0; i < 3; i++) {
+    const rx = cx + (i - 1) * 66;
+    ctx.fillStyle = '#fbf6ea'; ctx.fillRect(rx - 28, top + 8, 56, 56);
+    ctx.save(); ctx.beginPath(); ctx.rect(rx - 28, top + 8, 56, 56); ctx.clip();
+    if (slot.spinning && slot.stopped <= i) {
+      const k = slot.t * 16 + i * 2.3, idx = Math.floor(k) % slot.strip.length, off = (k % 1) * 56;
+      drawSymbol(slot.strip[idx], rx, top + 36 - off + 28);
+      drawSymbol(slot.strip[(idx + 1) % slot.strip.length], rx, top + 36 - off - 28);
+    } else drawSymbol(slot.res[i], rx, top + 36);
+    ctx.restore();
+  }
+  let label = pinch ? '確変！ ×3・×4が出やすい' : 'ヒットでスロット回転';
+  if (slot.spinning && slot.stopped === 2 && slot.res[0] === slot.res[1]) label = 'リーチ！';
+  txt(label, cx, top + bh + 16, label === 'リーチ！' ? 22 : 15, label === 'リーチ！' ? '#ff5a5a' : (pinch ? '#ffd34d' : '#ccc'));
+  if (f.multT > 0) txt(`攻撃力×${f.mult}  残り${f.multT.toFixed(1)}秒`, cx, top + bh + 42, 20, MULTCOL[f.mult]);
+}
+function draw(now){
+  ctx.save();
+  if (game.shake > 0) ctx.translate((rand()-.5)*16, (rand()-.5)*16);
+  drawBG(now);
+  // 攻撃力アップ中は先に描いてプレイヤーを手前に
+  drawF(C, now); drawF(P, now);
+  for (const p of projs) drawProj(p, now);
+  for (const s of sparks) { ctx.fillStyle = s.col; ctx.globalAlpha = Math.min(1, s.t*3); ctx.fillRect(s.x - 3, s.y - 3, 6, 6); }
+  ctx.globalAlpha = 1;
+  for (const p of popups) { ctx.globalAlpha = Math.min(1, p.t*2); txt(p.text, p.x, p.y, p.size, p.col); }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  drawBar(P, true, now); drawBar(C, false, now);
+  txt(String(Math.ceil(game.time)), W/2, 36, 40, '#fff');
+  drawSlot(P, 210, now); drawSlot(C, W - 210, now);
+  if (jp.t > 0) {
+    const k = Math.min(1, (1.6 - jp.t) * 6), a = Math.min(1, jp.t * 2);
+    ctx.globalAlpha = a; ctx.fillStyle = MULTCOL[jp.m] + '33'; ctx.fillRect(0, 0, W, H);
+    txt(jp.who === P ? 'JACKPOT!!' : '相手がJACKPOT!!', W/2, 250, 64 * k, MULTCOL[jp.m], 'center', jp.who === P ? '#000' : '#2040a0');
+    txt(`${jp.who.name}の攻撃力 ×${jp.m}`, W/2, 318, 44 * k, '#fff');
+    ctx.globalAlpha = 1;
+  }
+  if (game.state === 'intro') txt(game.t < 1 ? 'ROUND 1' : 'FIGHT!', W/2, 270, 72, game.t < 1 ? '#fff' : '#ffd34d');
+  if (game.state === 'end') txt(game.msg, W/2, 270, 80, '#ff4a3a', 'center', '#fff');
+}
+
+// ===== 結果・開始 =====
+const overlay = document.getElementById('overlay'), ovText = document.getElementById('ovText'), startBtn = document.getElementById('startBtn');
+function showResult(){
+  const w = game.winner;
+  overlay.querySelector('h1').textContent = w === P ? 'YOU WIN!' : w === C ? 'YOU LOSE…' : 'DRAW';
+  ovText.innerHTML = `残り体力　あなた＝${P.hp}／相手＝${C.hp}`;
+  startBtn.textContent = 'もう一度';
+  overlay.classList.remove('hide');
+}
+startBtn.addEventListener('click', () => { audioInit(); reset(); overlay.classList.add('hide'); });
+
+reset(); game.state = 'title';
+fit(); setTimeout(fit, 100);
+let last = performance.now();
+function loop(ts){
+  const dt = Math.min(.033, Math.max(0, (ts - last) / 1000)); last = ts;
+  update(dt); draw(ts / 1000);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
