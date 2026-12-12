@@ -350,7 +350,38 @@ function flame(x, y, s, now, seed){
   }
   ctx.restore();
 }
-// ===== 華凛（炎龍拳）=====
+// ===== 華凛（炎龍拳）：イラストの切り抜き画像で描く =====
+const HL = {stand:new Image(), kick:new Image()};
+HL.stand.src = 'img/hualin_stand.png'; HL.kick.src = 'img/hualin_kick.png';
+const hlReady = () => HL.stand.naturalWidth > 0 && HL.kick.naturalWidth > 0;
+const HL_H = 212;               // 立ち絵の高さ（ゲーム内の大きさ）
+const HL_KICK_SC = .44;         // 蹴り絵の縮尺（元画像px→ゲーム内）
+function drawHuaLinSprite(f, bob, now, white){
+  const A = f.atk ? ATK[f.atk.type] : null, t = f.atk ? f.atk.t : 0;
+  const e = !A ? 0 : t < A.start ? t / A.start : t < A.start + A.active ? 1 : Math.max(0, 1 - (t - A.start - A.active) / A.rec);
+  ctx.save();
+  if (white) ctx.filter = 'brightness(2.6)';
+  if (A && (f.atk.type === 'kick' || f.atk.type === 'special') && e > .3) {
+    // 炎の蹴り（イラストの蹴りポーズ）：腰の位置を合わせて表示
+    const kw = HL.kick.naturalWidth * HL_KICK_SC, kh = HL.kick.naturalHeight * HL_KICK_SC;
+    ctx.translate(0, -8 * e);
+    ctx.drawImage(HL.kick, -kw * .37, -96 - kh * .55, kw, kh);
+  } else {
+    const sw = HL.stand.naturalWidth / HL.stand.naturalHeight * HL_H;
+    let rot = 0, dx = 0, sy = 1;
+    if (A) { if (f.atk.type === 'punch') { rot = .1 * e; dx = 14 * e; } else { rot = -.05; } }
+    else if (f.guard) { rot = -.07; dx = -5; }
+    else if (f.stun > 0) { rot = -.2; dx = -8; }
+    else if (f.y > 0) { rot = .06; sy = .97; }
+    else if (f.walkPhase && f.vx) { rot = Math.sin(f.walkPhase) * .035; }
+    else sy = 1 + Math.sin(now * 5) * .008;
+    ctx.translate(dx, bob * .6); ctx.rotate(rot); ctx.scale(1, sy);
+    ctx.drawImage(HL.stand, -sw * .52, -HL_H, sw, HL_H);
+    if (f.guard) { ctx.filter = 'none'; ctx.strokeStyle = 'rgba(255,140,40,.7)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(8, -112, 78, -1, 1); ctx.stroke(); }
+  }
+  ctx.restore();
+  if (A && f.atk.type === 'punch' && e > .6 && !white) for (let i = 0; i < 3; i++) flame(70 + i * 8, -150 + i * 4, 18 - i * 3, now, i);
+}
 function drawHuaLin(f, J, now, white){
   const {hip, sh, head, fa, ba, fl, bl, kickHot} = J;
   const c = v => white ? '#fff' : v;
@@ -552,7 +583,7 @@ function drawF(f, now){
   } else if (f.guard) { fa = [30, -164]; ba = [22, -152]; lean = -4; }
   else if (f.stun > 0) { lean = -16; fa = [0, -110]; ba = [-14, -118]; }
   const hip = [lean*.3, -88 + bob], sh = [lean, -150 + bob], head = [lean + 3, -174 + bob];
-  if (f.style === 'hualin') { drawHuaLin(f, {hip, sh, head, fa, ba, fl, bl, kickHot}, now, white); ctx.restore(); return; }
+  if (f.style === 'hualin') { if (hlReady()) drawHuaLinSprite(f, bob, now, white); else drawHuaLin(f, {hip, sh, head, fa, ba, fl, bl, kickHot}, now, white); ctx.restore(); return; }
   ctx.lineCap = 'round';
   limb(hip, bl, 15, pants); limb([sh[0]-4, sh[1]+4], ba, 11, body);
   ctx.fillStyle = glove; ctx.beginPath(); ctx.arc(ba[0], ba[1], 9, 0, 7); ctx.fill();
@@ -687,6 +718,12 @@ function portrait(ch){
 }
 const charsEl = document.getElementById('chars');
 const bar = (label, v) => `<em>${label}</em><span><i style="width:${Math.round(Math.min(1, v) * 100)}%"></i></span>`;
+// 画像が読み込めたら華凛のカードを描き直す
+Promise.all([HL.stand, HL.kick].map(im => im.decode ? im.decode().catch(() => {}) : null)).then(() => {
+  if (!hlReady()) return;
+  const i = CHARS.findIndex(c => c.style === 'hualin'), card = charsEl.children[i];
+  if (card) card.querySelector('img').src = portrait(CHARS[i]);
+});
 CHARS.forEach((ch, i) => {
   const b = document.createElement('button'); b.className = 'card' + (ch.style === 'hualin' ? ' hl' : '') + (i === selIdx ? ' sel' : '');
   b.innerHTML = `<img src="${portrait(ch)}" alt=""><b>${ch.name}</b><small>${ch.type}</small>
